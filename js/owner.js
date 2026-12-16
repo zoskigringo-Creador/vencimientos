@@ -10,7 +10,7 @@ const EV = {
   sesion_cerrada: ['Sesión cerrada', 'warn'], reporte_enviado: ['Reporte enviado', 'pri'], acceso_abierto: ['Acceso ABIERTO', 'ok'], acceso_cerrado: ['Acceso CERRADO', 'bad'],
   usuario_creado: ['Usuario creado', 'pri'], usuario_habilitado: ['Usuario habilitado', 'ok'], usuario_deshabilitado: ['Usuario deshabilitado', 'warn'], usuario_eliminado: ['Usuario eliminado', 'bad'],
   clave_cambiada: ['Clave cambiada', 'warn'], encargado_cambiado: ['Encargado cambiado', ''], base_productos_actualizada: ['Base actualizada', 'pri'],
-  items_agregados: ['Agregó productos', ''], item_eliminado: ['Quitó producto', ''], descarga_copia: ['Descargó copia', '']
+  limpieza: ['Limpieza de datos', 'warn'], items_agregados: ['Agregó productos', ''], item_eliminado: ['Quitó producto', ''], descarga_copia: ['Descargó copia', '']
 };
 const LOADERS = {
   settings: async () => { const { data, error } = await sb.from('app_settings').select('*').eq('id', 1).single(); if (error) throw error; O.settings = data; },
@@ -221,7 +221,7 @@ function tReportes() {
   const us = [...new Map(O.reps.map(r => [r.user_id, r.full_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   $('#o-body').innerHTML = `
     <div class="row sp wrap" style="margin-bottom:.8rem"><h2>Reportes recibidos</h2>
-      <div class="row wrap"><button class="btn" id="r-xl">Excel de auditoría</button></div></div>
+      <div class="row wrap"><button class="btn sec" id="r-lim">🧹 Limpiar datos de prueba</button><button class="btn" id="r-xl">Excel de auditoría</button></div></div>
     <div class="filters">
       <div><label class="f">Período</label><select class="sel" id="f-p">${optHtml(per.map(p => [p, periodoLabel(p)]), O.f.rep.p, 'Todos')}</select></div>
       <div><label class="f">Usuario</label><select class="sel" id="f-u">${optHtml(us, O.f.rep.u, 'Todos')}</select></div>
@@ -232,6 +232,7 @@ function tReportes() {
   $('#f-u').onchange = e => { O.f.rep.u = e.target.value; pintarReportes(); };
   $('#f-q').oninput = debounce(e => { O.f.rep.q = e.target.value; pintarReportes(); }, 200);
   $('#r-xl').onclick = descargarAuditoria;
+  $('#r-lim').onclick = modalLimpiar;
   pintarReportes();
 }
 function repsFiltrados() {
@@ -247,15 +248,51 @@ function pintarReportes() {
     <div class="card" style="padding:0"><div class="tw"><table class="t"><thead><tr><th>Enviado</th><th>Responsable</th><th>Período</th><th class="tr">Ítems</th><th class="tr">≤30 d / vencidos</th><th>Verificación</th><th></th></tr></thead><tbody>
     ${lista.map(r => { const c = crit(r.id); return `<tr><td>${esc(fmtDT(r.enviado_at))}</td><td><div class="b">${esc(r.full_name)}</div><div class="xs mut">${esc(r.encargado || '')}</div></td><td>${esc(periodoLabel(r.periodo))}</td>
       <td class="tr">${r.total_items}</td><td class="tr">${c ? `<span class="chip bad">${c}</span>` : '<span class="chip ok">0</span>'}</td><td class="xs" style="font-family:monospace">${esc(huellaFmt(r.huella))}</td>
-      <td class="tr" style="white-space:nowrap"><button class="btn sec sm" data-ver="${esc(r.id)}">Ver</button> <button class="btn sec sm" data-pdf="${esc(r.id)}">PDF</button> <button class="btn sec sm" data-xls="${esc(r.id)}">Excel</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">Sin reportes con esos filtros.</td></tr>'}
+      <td class="tr" style="white-space:nowrap"><button class="btn sec sm" data-ver="${esc(r.id)}">Ver</button> <button class="btn sec sm" data-pdf="${esc(r.id)}">PDF</button> <button class="btn sec sm" data-xls="${esc(r.id)}">Excel</button> <button class="btn sec sm" data-borrar="${esc(r.id)}" title="Borrar este reporte" style="color:var(--bad,#b91c1c)">Borrar</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">Sin reportes con esos filtros.</td></tr>'}
     </tbody></table></div></div>`;
   box.onclick = async e => {
+    const bd = e.target.closest('[data-borrar]');
+    if (bd) {
+      const r = O.reps.find(x => x.id === bd.dataset.borrar); if (!r) return;
+      if (!(await confirmar(`¿Borrar el reporte de ${r.full_name} (${periodoLabel(r.periodo)}, ${r.total_items} ítems)? No se puede deshacer.`, { si: 'Borrar', peligro: true }))) return;
+      btnBusy(bd, true, '…');
+      try { await limpiarDatos({ p_reportes: [r.id] }); toast('Reporte borrado', 'ok'); } catch (err) { toast(errMsg(err), 'bad'); btnBusy(bd, false); }
+      return;
+    }
     const b = e.target.closest('[data-ver],[data-pdf],[data-xls]'); if (!b) return;
     const id = b.dataset.ver || b.dataset.pdf || b.dataset.xls;
     if (b.dataset.ver) return verReporte(id);
     btnBusy(b, true, '…');
     try { const { rep, items } = await reporteCompleto(id); b.dataset.pdf ? descargarPDF(rep, items) : await descargarExcelReporte(rep, items); } catch (err) { toast(errMsg(err), 'bad'); }
     btnBusy(b, false);
+  };
+}
+async function limpiarDatos(args) {
+  const { data, error } = await sb.rpc('owner_limpiar', args); if (error) throw error;
+  await recargar(...['reps', 'items', 'logs', 'sess', 'drafts', 'stats'].filter(x => O.loaded[x]));
+  O.sigRes = null; O.pintar && O.pintar();
+  return data;
+}
+function modalLimpiar() {
+  const nR = O.reps.length;
+  const m = modal(`<h2>Limpiar datos de prueba</h2>
+    <p class="sm mut">Elegí qué borrar. <b>No se puede deshacer.</b> Los usuarios, la base de productos y los ajustes no se tocan.</p>
+    <label class="row" style="gap:.5rem;margin:.5rem 0"><input type="checkbox" id="lm-r" checked> <span><b>Todos los reportes</b> (${nR}) y sus ítems</span></label>
+    <label class="row" style="gap:.5rem;margin:.5rem 0"><input type="checkbox" id="lm-l" checked> <span><b>Registros / bitácora</b> (${O.logs.length}${O.logs.length >= 2500 ? '+' : ''} eventos)</span></label>
+    <label class="row" style="gap:.5rem;margin:.5rem 0"><input type="checkbox" id="lm-s" checked> <span><b>Historial de sesiones</b> (tiempo de uso; se conservan las sesiones activas ahora)</span></label>
+    <label class="row" style="gap:.5rem;margin:.5rem 0"><input type="checkbox" id="lm-b" checked> <span><b>Borradores en curso</b> de los usuarios (productos aún sin enviar)</span></label>
+    <label class="f" style="margin-top:.8rem">Para confirmar, escribí BORRAR</label><input class="inp" id="lm-t" autocomplete="off" placeholder="BORRAR">
+    <div class="row sp" style="margin-top:1rem"><button class="btn sec" id="lm-x">Cancelar</button><button class="btn bad" id="lm-ok" disabled>Borrar seleccionado</button></div>`);
+  const ok = $('#lm-ok', m), t = $('#lm-t', m);
+  const chk = () => { ok.disabled = t.value.trim().toUpperCase() !== 'BORRAR' || !$$('input[type=checkbox]', m).some(c => c.checked); };
+  t.oninput = chk; m.addEventListener('change', chk);
+  $('#lm-x', m).onclick = () => m.close();
+  ok.onclick = async () => {
+    btnBusy(ok, true, 'Borrando…');
+    try {
+      const r = await limpiarDatos({ p_todos_reportes: $('#lm-r', m).checked, p_logs: $('#lm-l', m).checked, p_sesiones: $('#lm-s', m).checked, p_borradores: $('#lm-b', m).checked });
+      m.close(); toast(`Listo: ${r.reportes} reportes, ${r.registros} registros, ${r.sesiones} sesiones y ${r.borradores} borradores borrados`, 'ok', 8000);
+    } catch (e) { toast(errMsg(e), 'bad'); btnBusy(ok, false); }
   };
 }
 async function reporteCompleto(id) {
