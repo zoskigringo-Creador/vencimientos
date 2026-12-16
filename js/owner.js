@@ -34,7 +34,7 @@ const rowsAll = () => unirItems(O.reps, O.items);
 const encargados = () => [...new Set(O.prods.map(p => p.encargado).filter(Boolean))].sort();
 const optHtml = (arr, sel, ph) => (ph != null ? `<option value="">${esc(ph)}</option>` : '') + arr.map(x => { const [v, l] = Array.isArray(x) ? x : [x, x]; return `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`; }).join('');
 
-function chart(id, cfg) { const el = document.getElementById(id); if (!el) return; Chart.defaults.font.family = 'system-ui,sans-serif'; cfg.options = { responsive: true, maintainAspectRatio: false, ...(cfg.options || {}) }; O.charts.push(new Chart(el, cfg)); }
+function chart(id, cfg) { const el = document.getElementById(id); if (!el) return; Chart.defaults.font.family = 'system-ui,sans-serif'; cfg.options = { responsive: true, maintainAspectRatio: false, ...(O.noAnim ? { animation: false } : {}), ...(cfg.options || {}) }; O.charts.push(new Chart(el, cfg)); }
 const limpiarCharts = () => { O.charts.forEach(c => c.destroy()); O.charts = []; };
 async function callAdmin(body) {
   const { data, error } = await sb.functions.invoke('admin-users', { body });
@@ -63,7 +63,7 @@ async function renderOwner() {
   ownerTab(O.tab);
 }
 async function ownerTab(t) {
-  O.tab = t; S.view = 'owner:' + t; O.pintar = null; limpiarCharts();
+  O.tab = t; S.view = 'owner:' + t; O.pintar = null; O.sigRes = null; O.noAnim = false; limpiarCharts();
   $$('#otabs [data-t]').forEach(b => b.classList.toggle('on', b.dataset.t === t));
   $('#o-body').innerHTML = loadingHTML();
   try { await cargar(...NEEDS[t]); } catch (e) { $('#o-body').innerHTML = `<div class="alert bad">${esc(errMsg(e))}</div>`; return; }
@@ -97,7 +97,6 @@ function tResumen() {
   O.pintar = pintarResumen; pintarResumen();
 }
 function pintarResumen() {
-  limpiarCharts();
   const pa = mesActual(), rows = rowsAll(), vigAct = ultimoPorPeriodo(rows).filter(r => r.rep.periodo === pa);
   const abierto = O.settings.access_open;
   const enLinea = usersN().filter(u => sesAbierta(u.id));
@@ -106,6 +105,12 @@ function pintarResumen() {
   const crit = vigAct.filter(r => daysTo(r.vencimiento) <= 30).length;
   const hace24 = Date.now() - 864e5;
   const bloq = O.logs.length ? O.logs.filter(l => ['intento_bloqueado', 'login_fail'].includes(l.evento) && new Date(l.created_at) > hace24).length : null;
+  const res = resumenPorPeriodo(rows);
+  const cnt = NIVELES.map(n => vigAct.filter(r => nivel(daysTo(r.vencimiento)) === n).length);
+  // si los datos no cambiaron, no se vuelve a dibujar (evita que los gráficos parpadeen cada 15 s)
+  const sig = JSON.stringify([abierto, enLinea.map(u => u.id), hechos.size, usersN().filter(u => u.encargado).length, vigAct.length, crit, bloq, faltan.map(u => u.id), res.map(r => [r.periodo, r.items, r.reportes]), cnt]);
+  if (sig === O.sigRes && $('#c1') && O.charts.length) return;
+  O.sigRes = sig; limpiarCharts();
   $('#o-body').innerHTML = `
     <div class="access ${abierto ? '' : 'closed'}"><div class="grow"><div class="b" style="font-size:1.15rem">${abierto ? 'Acceso ABIERTO' : 'Acceso CERRADO'}</div>
       <div class="sm" style="opacity:.9">${abierto ? 'Los usuarios habilitados pueden ingresar y trabajar.' : 'Nadie (salvo vos) puede ingresar. Los conectados fueron desconectados.'}</div></div>
@@ -130,10 +135,9 @@ function pintarResumen() {
     if (error) { e.target.checked = !val; return toast(errMsg(error), 'bad'); }
     O.settings.access_open = val; toast(val ? 'Acceso abierto' : 'Acceso cerrado', 'ok'); pintarResumen();
   };
-  const res = resumenPorPeriodo(rows);
   chart('c1', { type: 'bar', data: { labels: res.map(r => periodoLabel(r.periodo)), datasets: [{ label: 'Ítems', data: res.map(r => r.items), backgroundColor: '#0f766e', borderRadius: 6 }] }, options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
-  const cnt = NIVELES.map(n => vigAct.filter(r => nivel(daysTo(r.vencimiento)) === n).length);
   chart('c2', { type: 'doughnut', data: { labels: NIVELES, datasets: [{ data: cnt, backgroundColor: NIVELES.map(n => NIVEL_COLOR[n]) }] }, options: { plugins: { legend: { position: 'bottom' } }, cutout: '62%' } });
+  O.noAnim = true;
 }
 
 /* ====================================================================
